@@ -6,6 +6,13 @@ const path = require('path');
 const app = express();
 const PORT = 3000;
 const MAX_REPO_PATH_LENGTH = 1024;
+const tzOffset = -(new Date()).getTimezoneOffset();
+const TZ_SUFFIX = (() => {
+  const sign = tzOffset >= 0 ? '+' : '-';
+  const hh = String(Math.floor(Math.abs(tzOffset) / 60)).padStart(2, '0');
+  const mm = String(Math.abs(tzOffset) % 60).padStart(2, '0');
+  return `${sign}${hh}${mm}`;
+})();
 
 app.use(express.json());
 app.use(express.static('public'));
@@ -27,8 +34,8 @@ function getCommits(repoPath, since, until) {
         '-C',
         repoPath,
         'log',
-        `--since=${since} 00:00:00`,
-        `--until=${until} 23:59:59`,
+        `--since=${since} 00:00:00 ${TZ_SUFFIX}`,
+        `--until=${until} 23:59:59 ${TZ_SUFFIX}`,
         '--pretty=format:%s%x1f%an%x1e'
       ],
       { encoding: 'utf-8', timeout: 10000 }
@@ -39,8 +46,10 @@ function getCommits(repoPath, since, until) {
       .map(record => record.trim())
       .filter(Boolean)
       .map(record => {
-        const [message = '', author = ''] = record.split('\x1f');
-        return { message: message.trim(), author: author.trim() };
+        const sep = record.indexOf('\x1f');
+        const message = (sep >= 0 ? record.slice(0, sep) : record).trim();
+        const author = (sep >= 0 ? record.slice(sep + 1) : '').trim();
+        return { message, author };
       });
   } catch (error) {
     console.error('Error fetching commits:', error.message);
@@ -79,7 +88,8 @@ function isGitRepository(repoPath) {
       { encoding: 'utf-8', timeout: 10000 }
     );
     return output.trim() === 'true';
-  } catch {
+  } catch (e) {
+    console.error('isGitRepository check failed:', e.message);
     return false;
   }
 }
@@ -95,6 +105,16 @@ app.post('/api/standup', (req, res) => {
     resolvedPath = fs.realpathSync(validation.repoPath);
   } catch (error) {
     return res.status(400).json({ error: 'Path does not exist or cannot be accessed' });
+  }
+
+  let pathStat;
+  try {
+    pathStat = fs.statSync(resolvedPath);
+  } catch (error) {
+    return res.status(400).json({ error: 'Path does not exist or cannot be accessed' });
+  }
+  if (!pathStat.isDirectory()) {
+    return res.status(400).json({ error: 'Repository path must be a directory' });
   }
 
   if (!isGitRepository(resolvedPath)) {
