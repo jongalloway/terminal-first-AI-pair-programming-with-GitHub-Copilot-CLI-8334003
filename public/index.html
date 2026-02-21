@@ -13,7 +13,7 @@
     
     <form id="standup-form">
       <div class="form-row">
-        <input type="text" id="repo-path" placeholder="Enter local repo path (e.g., C:\Projects\my-repo)" required>
+        <input type="text" id="repo-path" placeholder="Enter local repo path (e.g., C:\Projects\my-repo)" maxlength="1024" required>
         <button type="submit" id="generate-btn">Generate</button>
       </div>
       <label class="checkbox-row">
@@ -36,7 +36,7 @@
       <section class="standup-section">
         <h2>🚧 Blockers</h2>
         <div class="form-row">
-          <input type="text" id="blocker-input" placeholder="Add a blocker...">
+          <input type="text" id="blocker-input" placeholder="Add a blocker..." maxlength="200">
           <button type="button" id="add-blocker-btn">Add</button>
         </div>
         <ul id="blockers-list"></ul>

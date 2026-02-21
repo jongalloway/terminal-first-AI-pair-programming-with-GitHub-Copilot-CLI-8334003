@@ -5,6 +5,7 @@ const path = require('path');
 
 const app = express();
 const PORT = 3000;
+const MAX_REPO_PATH_LENGTH = 1024;
 
 app.use(express.json());
 app.use(express.static('public'));
@@ -22,53 +23,98 @@ function getCommits(repoPath, since, until) {
   try {
     const output = execFileSync(
       'git',
-      ['-C', repoPath, 'log', `--since=${since} 00:00:00`, `--until=${until} 23:59:59`, '--pretty=format:%s\t%an'],
+      [
+        '-C',
+        repoPath,
+        'log',
+        `--since=${since} 00:00:00`,
+        `--until=${until} 23:59:59`,
+        '--pretty=format:%s%x1f%an%x1e'
+      ],
       { encoding: 'utf-8', timeout: 10000 }
     );
     if (!output.trim()) return [];
-    return output.trim().split('\n').map(line => {
-      const [message, author] = line.split('\t');
-      return { message, author };
-    });
+    return output
+      .split('\x1e')
+      .map(record => record.trim())
+      .filter(Boolean)
+      .map(record => {
+        const [message = '', author = ''] = record.split('\x1f');
+        return { message: message.trim(), author: author.trim() };
+      });
   } catch (error) {
     console.error('Error fetching commits:', error.message);
     throw error;
   }
 }
 
-app.post('/api/standup', (req, res) => {
-  const { repoPath } = req.body;
-
+function validateRepoPath(inputPath) {
+  if (typeof inputPath !== 'string') {
+    return { error: 'Repository path is required' };
+  }
+  const repoPath = inputPath.trim();
   if (!repoPath) {
-    return res.status(400).json({ error: 'Repository path is required' });
+    return { error: 'Repository path is required' };
+  }
+  if (repoPath.length > MAX_REPO_PATH_LENGTH) {
+    return { error: 'Repository path is too long' };
+  }
+  if (/[\0\r\n]/.test(repoPath)) {
+    return { error: 'Repository path contains invalid characters' };
+  }
+  if (/^[a-z]+:\/\//i.test(repoPath)) {
+    return { error: 'Repository path must be local filesystem path' };
+  }
+  if (!path.isAbsolute(repoPath)) {
+    return { error: 'Repository path must be absolute' };
+  }
+  return { repoPath };
+}
+
+function isGitRepository(repoPath) {
+  try {
+    const output = execFileSync(
+      'git',
+      ['-C', repoPath, 'rev-parse', '--is-inside-work-tree'],
+      { encoding: 'utf-8', timeout: 10000 }
+    );
+    return output.trim() === 'true';
+  } catch {
+    return false;
+  }
+}
+
+app.post('/api/standup', (req, res) => {
+  const validation = validateRepoPath(req.body?.repoPath);
+  if (validation.error) {
+    return res.status(400).json({ error: validation.error });
   }
 
-  // Resolve symlinks to get the real path
-  // Note: In production, consider validating that resolvedPath is within
-  // an allowed directory to prevent access to arbitrary filesystem locations
   let resolvedPath;
   try {
-    resolvedPath = fs.realpathSync(repoPath);
+    resolvedPath = fs.realpathSync(validation.repoPath);
   } catch (error) {
     return res.status(400).json({ error: 'Path does not exist or cannot be accessed' });
   }
 
-  // Check if it's a git repository
-  const gitDir = path.join(resolvedPath, '.git');
-  if (!fs.existsSync(gitDir)) {
+  if (!isGitRepository(resolvedPath)) {
     return res.status(400).json({ error: 'Not a git repository' });
   }
 
-  const today = getDateString(0);
-  const yesterday = getDateString(1);
+  try {
+    const today = getDateString(0);
+    const yesterday = getDateString(1);
+    const todayCommits = getCommits(resolvedPath, today, today);
+    const yesterdayCommits = getCommits(resolvedPath, yesterday, yesterday);
 
-  const todayCommits = getCommits(resolvedPath, today, today);
-  const yesterdayCommits = getCommits(resolvedPath, yesterday, yesterday);
-
-  res.json({
-    yesterday: yesterdayCommits,
-    today: todayCommits
-  });
+    return res.json({
+      yesterday: yesterdayCommits,
+      today: todayCommits
+    });
+  } catch (error) {
+    console.error('Error generating standup:', error);
+    return res.status(500).json({ error: 'Failed to generate standup' });
+  }
 });
 
 app.listen(PORT, () => {
